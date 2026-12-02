@@ -1,64 +1,74 @@
 #include "mainwindow.h"
 #include "../ui_mainwindow.h"
+
+#include <QDateTime>
 #include <QListWidgetItem>
-#include "chrono"
-#include "sstream"
-#include "iomanip"
 
-using namespace std;
+void MainWindow::addOrUpdateAlert(const QString& key,
+                                  const QString& kind,
+                                  const QString& sourceIp,
+                                  const QString& text) {
+    const QString timeStr = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss"));
+    const QString fullLine = QString("[%1] %2").arg(timeStr, text);
+    const QColor indicatorColor = DitaTheme::alertColorForKind(kind, themeMode_);
 
-void MainWindow::updateAlertsTabPing(const string& pingSrc){
-    static QMap<string,QDateTime> pingMap;
-
-    auto chronTime = chrono::system_clock::to_time_t(chrono::system_clock::now());
-    const tm localTM = *localtime(&chronTime);
-    stringstream timestamp ;
-    timestamp << put_time(&localTM," %H:%M:%S on %b %d ");
-
-    if(pingMap.contains(pingSrc)){
-        // Update tooltip for existing entry
-        int idx = 0;
-        for(int i = 0; i < ui->Alerts_list->count(); i++){
-            QListWidgetItem *item = ui->Alerts_list->item(i);
-            if(item && item->text().contains(QString::fromStdString(pingSrc))){
-                item->setToolTip(QString::fromStdString(timestamp.str()));
-                break;
-            }
-        }
-    }else{
-        auto *item = new QListWidgetItem;
-        pingMap[pingSrc] = QDateTime::currentDateTime();
-        item->setText( "ICMP "+ QString::fromStdString(pingSrc));
-        item->setToolTip(QString::fromStdString(timestamp.str()));
-        ui->Alerts_list->addItem(item);
+    auto it = alertItems_.find(key);
+    if (it != alertItems_.end() && it.value() != nullptr) {
+        it.value()->setText(fullLine);
+        it.value()->setToolTip(QStringLiteral("Double-click to filter flows by ") + sourceIp);
+        it.value()->setForeground(indicatorColor);
+        return;
     }
 
+    while (ui->Alerts_list->count() >= kMaxAlertEntries) {
+        QListWidgetItem* oldest = ui->Alerts_list->takeItem(ui->Alerts_list->count() - 1);
+        if (oldest != nullptr) {
+            const QString oldestKey = oldest->data(Qt::UserRole).toString();
+            alertItems_.remove(oldestKey);
+            delete oldest;
+        }
+    }
+
+    auto* item = new QListWidgetItem(fullLine);
+    item->setToolTip(QStringLiteral("Double-click to filter flows by ") + sourceIp);
+    item->setData(Qt::UserRole, key);
+    item->setData(Qt::UserRole + 1, sourceIp);
+    item->setData(Qt::UserRole + 2, kind);
+    item->setForeground(indicatorColor);
+    ui->Alerts_list->insertItem(0, item);
+    alertItems_.insert(key, item);
+
+    ui->railTabs->setTabText(0, QString("Alerts (%1)").arg(ui->Alerts_list->count()));
 }
 
-void MainWindow::updateAlertsTabSSH(const string& ip,const string &status) {
-    static QMap<string,QDateTime> sshMap;
-    QString sshStat = QString::fromStdString("SSH " + ip + " :: " + status);
-
-    auto chronTime = chrono::system_clock::to_time_t(chrono::system_clock::now());
-    const tm localTM = *localtime(&chronTime);
-    stringstream timestamp ;
-    timestamp << put_time(&localTM," %H:%M:%S on %b %d ");
-
-    if(sshMap.contains(ip)){
-        // Update text for existing entry
-        for(int i = 0; i < ui->Alerts_list->count(); i++){
-            QListWidgetItem *item = ui->Alerts_list->item(i);
-            if(item && item->text().startsWith("SSH " + QString::fromStdString(ip))){
-                item->setText(sshStat);
-                item->setToolTip(QString::fromStdString(timestamp.str()));
-                break;
-            }
+void MainWindow::refreshAlertColors() {
+    for (int i = 0; i < ui->Alerts_list->count(); ++i) {
+        QListWidgetItem* item = ui->Alerts_list->item(i);
+        if (item == nullptr) {
+            continue;
         }
-    }else{
-        auto *item = new QListWidgetItem;
-        item->setText(sshStat);
-        item->setToolTip(QString::fromStdString(timestamp.str()));
-        sshMap[ip] = QDateTime::currentDateTime();
-        ui->Alerts_list->addItem(item);
+        const QString kind = item->data(Qt::UserRole + 2).toString();
+        item->setForeground(DitaTheme::alertColorForKind(kind, themeMode_));
     }
+}
+
+void MainWindow::updateAlertsTabPing(const QString& source, const QString& detail) {
+    addOrUpdateAlert("ICMP:" + source, QStringLiteral("ICMP"), source,
+                     QString("ICMP %1 — %2").arg(source, detail));
+}
+
+void MainWindow::updateAlertsTabSSH(const QString& source, const QString& status) {
+    addOrUpdateAlert("SSH:" + source, QStringLiteral("SSH"), source,
+                     QString("SSH %1 — %2").arg(source, status));
+}
+
+void MainWindow::updateAlertsTabArp(const QString& ip, const QString& detail) {
+    addOrUpdateAlert("ARP:" + ip, QStringLiteral("ARP"), ip,
+                     QString("ARP %1 — %2").arg(ip, detail));
+}
+
+void MainWindow::clearAlerts() {
+    ui->Alerts_list->clear();
+    alertItems_.clear();
+    ui->railTabs->setTabText(0, QStringLiteral("Alerts (0)"));
 }

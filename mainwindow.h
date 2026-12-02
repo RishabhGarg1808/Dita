@@ -1,73 +1,108 @@
 #ifndef DITA_MAINWINDOW_H
 #define DITA_MAINWINDOW_H
 
-#include <QVector>
-#include <QtCharts/QChart>
+#include <QColor>
+#include <QHash>
+#include <QListWidgetItem>
+#include <QSortFilterProxyModel>
 #include <QTimer>
-#include <QStandardItemModel>
-#include <QLineSeries>
-#include <QtCharts/QSplineSeries>
-#include <QDateTime>
-#include <QTreeWidget>
+#include <QVector>
+#include <QWidget>
+#include <memory>
+
 #include "DevHandler.h"
+#include "core/metrics/Capabilities.h"
+#include "core/metrics/ProcessMetrics.h"
+#include "ui/Theme.h"
+#include "ui/flow_table_model.h"
 #include "ui/netutil_tab.h"
-#include "ui/line.h"
-#include <cxxabi.h>
 
 QT_BEGIN_NAMESPACE
 namespace Ui { class MainWindow; }
 QT_END_NAMESPACE
-class Nethogs;
+
+struct DitaLaunchOptions {
+    QString interfaceName;
+    QString bpfFilter;
+    bool promiscuous = true;
+    ThemeMode themeMode = ThemeMode::Dark;
+    bool hasThemeOverride = false;
+    CapabilityStatus capStatus{};
+};
+
 class MainWindow : public QWidget {
-Q_OBJECT
+    Q_OBJECT
 public:
-    explicit MainWindow(QWidget *parent = nullptr);
+    explicit MainWindow(const DitaLaunchOptions& opts = DitaLaunchOptions{},
+                        QWidget* parent = nullptr);
     ~MainWindow() override;
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
 private slots:
-    void updateSeries();
+    void onTick();
     void reinit();
-    void updateNetUtil(QVector<Line*>, int);
-    void updateServiceStats();
-    void cleanupDeadConnections();
-    void updateAlertsTabPing(const string&);
-    void updateAlertsTabSSH(const string&,const string&);
+    void applyBpfFilter();
+    void clearBpfFilter();
+    void togglePause(bool paused);
+    void resetStats();
+    void toggleTheme();
+    void setViewMode(int mode);
+    void updateNetUtil(QVector<NetUtilRow> rows);
+    void updateAlertsTabPing(const QString& source, const QString& detail);
+    void updateAlertsTabSSH(const QString& source, const QString& status);
+    void updateAlertsTabArp(const QString& ip, const QString& detail);
+    void clearAlerts();
+    void updateSelectedFlowDetail();
+    void showFlowContextMenu(const QPoint& pos);
 
 private:
-    int gphUtil =0;
-    Analyzer *analyzer;
-    Graph *graph;
-    QString unit = " KBps";
-    Ui::MainWindow *ui;
-    QSplineSeries *TCP,*UDP,*HTTP,*ICMP,*SSL,*SSH;
-    QTimer *timer,*timer2;
-    DevHandler *DevHandle;
-    Nethogs *nethogs;
-    QDateTime time = QDateTime::currentDateTime();
-    QStandardItemModel *totalModel,*statsModel,*serviceModel,*alertsModel;
-    QStandardItem *ssh,*tcp,*udp;
-    QStandardItem *UdpIncoming,*UdpOutgoing,*TcpIncoming,*TcpOutgoing;
-private:
-    QChart *initChart();
+    enum ViewMode {
+        ViewSplit = 0,
+        ViewFlows = 1,
+        ViewProcs = 2
+    };
+
+    void updateServiceStats();
+    void updateTelemetryBar(const Graph::ServiceRates& rates);
     void initDevList();
     void getselectedDev();
     void initService();
     void initNetUtil();
     void initStats();
+    void setupShortcuts();
+    void setupProtoChips();
+    void loadUiState();
+    void saveUiState() const;
+    void setBpfVisualState(const QString& state);
+    void refreshAlertColors();
+    void addOrUpdateAlert(const QString& key,
+                          const QString& kind,
+                          const QString& sourceIp,
+                          const QString& text);
 
-//functions  for the service tab
-    void update_tcp();
-    void update_udp();
-    void update_ssh();
-    vector<long> calculateSMA(const vector<long>& graphList, int windowSize);
+    static constexpr int kMaxAlertEntries = 500;
 
-    //utility function to check the type specified by auto
-    std::string demangled(std::string const& sym) {
-        std::unique_ptr<char, void(*)(void*)>
-                name{abi::__cxa_demangle(sym.c_str(), nullptr, nullptr, nullptr), std::free};
-        return {name.get()};
-    }
-public:
+    Ui::MainWindow* ui = nullptr;
+    std::unique_ptr<Analyzer> analyzer;
+    std::unique_ptr<Graph> graph;
+    std::unique_ptr<DevHandler> DevHandle;
+    std::unique_ptr<Nethogs> nethogs;
+    ProcessMetrics processMetrics_;
+
+    QString unit = QStringLiteral(" KB/s");
+    bool paused_ = false;
+    ThemeMode themeMode_ = ThemeMode::Dark;
+    CapabilityStatus capStatus_{};
+    QTimer* timer = nullptr;
+
+    FlowTableModel* flowModel = nullptr;
+    FlowFilterProxyModel* flowProxy = nullptr;
+    NetUtilTableModel* netUtilModel = nullptr;
+    QSortFilterProxyModel* netUtilProxy = nullptr;
+    QString selectedFlowIdentity_;
+    QHash<QString, QListWidgetItem*> alertItems_;
 };
 
-
-#endif //DITA_MAINWINDOW_H
+#endif // DITA_MAINWINDOW_H

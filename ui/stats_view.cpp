@@ -1,83 +1,76 @@
 #include <QComboBox>
-#include <QTextBrowser>
+#include <QFontDatabase>
 
 #include "mainwindow.h"
 #include "../ui_mainwindow.h"
 
-void MainWindow::initStats(){
-    //Tamper the below html builder at your own risk
-    QString htmlTemplate = R"(
-          <div style='text-align: center;'><h3>INTERFACE STATS</h3></div>
-            <table style='text-align: center; margin-top: 10px;'>
-                <tr>
-                <td>Name</td>
-                <td>%1</td>
-                </tr>
-                <tr>
-                <td>IPv4</td>
-                <td>%2</td>
-                </tr>
-                <tr>
-                <td>IPv6</td>
-                <td>%3</td>
-                </tr>
-                <tr>
-                <td>MAC</td>
-                <td>%4</td>
-                </tr>
-                <tr>
-                <td><pre>Gateway </pre></td>
-                <td>%5</td>
-                </tr>
-                <tr>
-                <td>DNS</td>
-                <td>%6</td>
-                </tr>
-                <tr>
-                <td>MTU</td>
-                <td>%7</td>
-                </tr>
-    )";
+void MainWindow::initStats() {
+    const QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    for (QLabel* lbl : {ui->ifaceNameVal, ui->ifaceIpv4Val, ui->ifaceIpv6Val,
+                        ui->ifaceMacVal, ui->ifaceGwVal, ui->ifaceDnsVal,
+                        ui->ifaceMtuVal}) {
+        lbl->setFont(mono);
+        lbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    }
 
-    // DNS servers may be empty (e.g. some containers/VMs); avoid .at(0) on an empty list
+    auto* dev = DevHandle->getDev();
+    if (dev == nullptr) {
+        const QString na = QStringLiteral("N/A");
+        ui->ifaceNameVal->setText(QStringLiteral("None"));
+        ui->ifaceIpv4Val->setText(na);
+        ui->ifaceIpv6Val->setText(na);
+        ui->ifaceMacVal->setText(na);
+        ui->ifaceGwVal->setText(na);
+        ui->ifaceDnsVal->setText(na);
+        ui->ifaceMtuVal->setText(na);
+        return;
+    }
+
+    auto orNa = [](const std::string& s) -> QString {
+        return s.empty() ? QStringLiteral("N/A") : QString::fromStdString(s);
+    };
+
     QString dnsText = QStringLiteral("N/A");
-    auto dnsServers = DevHandle->getDev()->getDnsServers();
+    const auto dnsServers = dev->getDnsServers();
     if (!dnsServers.empty()) {
         dnsText = QString::fromStdString(dnsServers.at(0).toString());
     }
 
-    QString htmlContent = htmlTemplate.arg(
-            QString::fromStdString(DevHandle->getDev()->getName()),
-            QString::fromStdString(DevHandle->getDev()->getIPv4Address().toString()),
-            QString::fromStdString(DevHandle->getDev()->getIPv6Address().toString()),
-            QString::fromStdString(DevHandle->getDev()->getMacAddress().toString()),
-            QString::fromStdString(DevHandle->getDev()->getDefaultGateway().toString()),
-            dnsText,
-            QString::number(DevHandle->getDev()->getMtu())
-            );
-    ui->devStats->setHtml(htmlContent);
-    }
+    ui->ifaceNameVal->setText(orNa(dev->getName()));
+    ui->ifaceIpv4Val->setText(orNa(dev->getIPv4Address().toString()));
+    ui->ifaceIpv6Val->setText(orNa(dev->getIPv6Address().toString()));
+    ui->ifaceMacVal->setText(orNa(dev->getMacAddress().toString()));
+    ui->ifaceGwVal->setText(orNa(dev->getDefaultGateway().toString()));
+    ui->ifaceDnsVal->setText(dnsText);
+    ui->ifaceMtuVal->setText(QString::number(dev->getMtu()));
+}
 
-void MainWindow::initDevList(){
-    std::vector<std::string> dev_list = DevHandle->get_dev_list();
-    for(auto &dev :dev_list){
+void MainWindow::initDevList() {
+    const std::vector<std::string> devList = DevHandle->get_dev_list();
+    for (const auto& dev : devList) {
         ui->comboBox->addItem(QString::fromStdString(dev));
     }
 }
-void MainWindow::getselectedDev(){
-    return DevHandle->select_dev(ui->comboBox->currentIndex()+1);
+
+void MainWindow::getselectedDev() {
+    DevHandle->selectDeviceByIndex(ui->comboBox->currentIndex());
 }
 
 void MainWindow::reinit() {
-    std::cout << "Re-initializing the device" << std::endl;
     DevHandle->stop_capture();
-    DevHandle->select_dev(ui->comboBox->currentIndex()+1);
-    // Update the analyzer's interface addresses before the new capture thread
-    // starts (it reads them for every packet).
-    analyzer->setInterfaceIpv4(DevHandle->getDev()->getIPv4Address().toString());
-    analyzer->setInterfaceIpv6(DevHandle->getDev()->getIPv6Address().toString());
-    DevHandle->start_capture();
+    if (!DevHandle->selectDeviceByIndex(ui->comboBox->currentIndex())) {
+        initStats();
+        return;
+    }
+    if (auto* dev = DevHandle->getDev(); dev != nullptr) {
+        analyzer->setInterfaceIpv4(dev->getIPv4Address().toString());
+        analyzer->setInterfaceIpv6(dev->getIPv6Address().toString());
+    }
+    if (!paused_) {
+        std::string err;
+        if (!DevHandle->start_capture(&err) && !err.empty()) {
+            ui->statusLabel->setText(QString::fromStdString("Capture error: " + err));
+        }
+    }
     initStats();
 }
-
-
