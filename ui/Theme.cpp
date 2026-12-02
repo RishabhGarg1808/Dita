@@ -4,8 +4,10 @@
 #include <QApplication>
 #include <QBrush>
 #include <QFont>
+#include <QPainter>
 #include <QPalette>
 #include <QPen>
+#include <QPixmap>
 #include <QStyle>
 #include <QStyleFactory>
 
@@ -367,6 +369,41 @@ QColor alertColorForKind(const QString& kind, ThemeMode mode) {
         return isLight ? QColor("#b53737") : QColor("#d96464");
     }
     return isLight ? QColor("#2563a8") : QColor("#5c9ce6");
+}
+
+QColor protocolColorForName(const QString& proto, ThemeMode mode) {
+    const auto& colors = protocolColors(mode);
+    if (proto == QStringLiteral("TCP")) return colors[0];
+    if (proto == QStringLiteral("UDP")) return colors[1];
+    if (proto == QStringLiteral("TLS")) return colors[2];
+    if (proto == QStringLiteral("HTTP")) return colors[3];
+    if (proto == QStringLiteral("DNS")) return colors[4];
+    if (proto == QStringLiteral("ICMP") || proto == QStringLiteral("ICMPv6")) return colors[5];
+    if (proto == QStringLiteral("SSH")) return colors[6];
+    return tokensFor(mode).textMuted;
+}
+
+QIcon makeColorDotIcon(const QColor& color, bool filled, int sizePx) {
+    constexpr qreal kScale = 2.0;
+    const int px = static_cast<int>(sizePx * kScale);
+    QPixmap pix(px, px);
+    pix.fill(Qt::transparent);
+    pix.setDevicePixelRatio(kScale);
+
+    QPainter painter(&pix);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const QRectF rect(1.5, 1.5, sizePx - 3.0, sizePx - 3.0);
+    if (filled) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(color);
+        painter.drawEllipse(rect);
+    } else {
+        QPen pen(color, 1.4);
+        painter.setPen(pen);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawEllipse(rect);
+    }
+    return QIcon(pix);
 }
 
 } // namespace DitaTheme

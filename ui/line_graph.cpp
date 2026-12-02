@@ -105,16 +105,17 @@ TrafficChartWidget::TrafficChartWidget(QWidget* parent) : QFrame(parent) {
         btn->setChecked(true);
         btn->setProperty("chip", true);
         btn->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+        btn->setIconSize(QSize(10, 10));
         btn->setToolTip(QString("Toggle %1 series").arg(kProtoNames[i]));
-        btn->setStyleSheet(QString(
-            "QPushButton { border-left: 3px solid %1; }"
-            "QPushButton:!checked { color: #677084; border-left: 3px solid #353c4d; }")
-                               .arg(colors[static_cast<size_t>(i)].name()));
         protoButtons_[static_cast<size_t>(i)] = btn;
         protoRow->addWidget(btn);
 
-        connect(btn, &QPushButton::toggled, this, [this, i](bool checked) {
+        connect(btn, &QPushButton::toggled, this, [this, i, btn](bool checked) {
             protoVisible_[static_cast<size_t>(i)] = checked;
+            const auto& curColors = DitaTheme::protocolColors(theme_);
+            const QColor c = curColors[static_cast<size_t>(i)];
+            const QColor muted = (theme_ == ThemeMode::Dark) ? QColor("#677084") : QColor("#8f98ab");
+            btn->setIcon(DitaTheme::makeColorDotIcon(checked ? c : muted, checked, 10));
             if (areaSeries_[static_cast<size_t>(i)] != nullptr) {
                 areaSeries_[static_cast<size_t>(i)]->setVisible(checked);
             }
@@ -194,10 +195,14 @@ void TrafficChartWidget::applyTheme(ThemeMode mode) {
     theme_ = mode;
     DitaTheme::applyChartTheme(chart_, mode);
     const auto& colors = DitaTheme::protocolColors(mode);
+    const QString activeText = (mode == ThemeMode::Dark) ? QStringLiteral("#e3e7f0")
+                                                         : QStringLiteral("#181d27");
     const QString inactiveHex = (mode == ThemeMode::Dark) ? QStringLiteral("#677084")
                                                           : QStringLiteral("#7a8294");
     const QString inactiveBorder = (mode == ThemeMode::Dark) ? QStringLiteral("#353c4d")
                                                              : QStringLiteral("#c2c8d4");
+    const QColor mutedDot = (mode == ThemeMode::Dark) ? QColor("#677084")
+                                                      : QColor("#8f98ab");
     for (int i = 0; i < kProtoCount; ++i) {
         const QColor c = colors[static_cast<size_t>(i)];
         if (areaSeries_[static_cast<size_t>(i)] != nullptr) {
@@ -208,11 +213,28 @@ void TrafficChartWidget::applyTheme(ThemeMode mode) {
             fill.setAlpha(mode == ThemeMode::Light ? 36 : 28);
             areaSeries_[static_cast<size_t>(i)]->setBrush(fill);
         }
-        if (protoButtons_[static_cast<size_t>(i)] != nullptr) {
-            protoButtons_[static_cast<size_t>(i)]->setStyleSheet(
-                QString("QPushButton { border-left: 3px solid %1; }"
-                        "QPushButton:!checked { color: %2; border-left: 3px solid %3; }")
-                    .arg(c.name(), inactiveHex, inactiveBorder));
+        if (QPushButton* btn = protoButtons_[static_cast<size_t>(i)]; btn != nullptr) {
+            const bool checked = btn->isChecked();
+            btn->setIcon(DitaTheme::makeColorDotIcon(checked ? c : mutedDot, checked, 10));
+            const QString tint = QString("rgba(%1, %2, %3, %4)")
+                                     .arg(c.red())
+                                     .arg(c.green())
+                                     .arg(c.blue())
+                                     .arg(mode == ThemeMode::Light ? 26 : 34);
+            btn->setStyleSheet(
+                QString("QPushButton, QPushButton:checked {"
+                        "  border-color: %1;"
+                        "  border-left: 3px solid %1;"
+                        "  background-color: %2;"
+                        "  color: %3;"
+                        "}"
+                        "QPushButton:!checked {"
+                        "  color: %4;"
+                        "  border-color: %5;"
+                        "  border-left: 3px solid %5;"
+                        "  background-color: transparent;"
+                        "}")
+                    .arg(c.name(), tint, activeText, inactiveHex, inactiveBorder));
         }
     }
 }
@@ -459,8 +481,11 @@ void TrafficChartWidget::showTooltipAtChartPos(const QPointF& widgetPos) {
         return;
     }
 
+    const auto& colors = DitaTheme::protocolColors(theme_);
     QStringList lines;
-    lines << QDateTime::fromMSecsSinceEpoch(closest->timestampMs).toString(QStringLiteral("HH:mm:ss"));
+    lines << QString("<b>%1</b>")
+                 .arg(QDateTime::fromMSecsSinceEpoch(closest->timestampMs)
+                          .toString(QStringLiteral("HH:mm:ss")));
     for (int i = 0; i < kProtoCount; ++i) {
         if (!protoVisible_[static_cast<size_t>(i)]) {
             continue;
@@ -468,16 +493,13 @@ void TrafficChartWidget::showTooltipAtChartPos(const QPointF& widgetPos) {
         const double raw = (metric_ == Metric::PacketsPerSec)
                                ? closest->pps[static_cast<size_t>(i)]
                                : closest->bps[static_cast<size_t>(i)];
-        if (metric_ == Metric::PacketsPerSec) {
-            lines << QString("%1: %2 pps").arg(kProtoNames[i]).arg(raw, 0, 'f', 1);
-        } else {
-            lines << QString("%1: %2 %3")
-                         .arg(kProtoNames[i])
-                         .arg(raw / bwDivisor_, 0, 'f', 1)
-                         .arg(bwUnit_);
-        }
+        const QString valStr = (metric_ == Metric::PacketsPerSec)
+                                   ? QString("%1 pps").arg(raw, 0, 'f', 1)
+                                   : QString("%1 %2").arg(raw / bwDivisor_, 0, 'f', 1).arg(bwUnit_);
+        lines << QString("<span style='color:%1;'>&#9679;</span> <b>%2</b>: %3")
+                     .arg(colors[static_cast<size_t>(i)].name(), kProtoNames[i], valStr);
     }
 
     const QPoint globalPos = chartView_->viewport()->mapToGlobal(widgetPos.toPoint());
-    QToolTip::showText(globalPos, lines.join('\n'), chartView_);
+    QToolTip::showText(globalPos, lines.join(QStringLiteral("<br/>")), chartView_);
 }

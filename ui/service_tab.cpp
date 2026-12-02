@@ -69,7 +69,8 @@ int FlowTableModel::findRowByIdentity(const QString& id) const {
 void FlowTableModel::setThemeMode(ThemeMode mode) {
     theme_ = mode;
     if (!flows_.empty()) {
-        emit dataChanged(index(0, 0), index(rowCount() - 1, ColCount - 1), {Qt::ForegroundRole});
+        emit dataChanged(index(0, 0), index(rowCount() - 1, ColCount - 1),
+                         {Qt::ForegroundRole, Qt::DecorationRole});
     }
 }
 
@@ -97,6 +98,11 @@ QVariant FlowTableModel::data(const QModelIndex& index, int role) const {
             return QFontDatabase::systemFont(QFontDatabase::FixedFont);
         }
         return {};
+    }
+
+    if (role == Qt::DecorationRole && index.column() == ColProto) {
+        const QString proto = QString::fromStdString(f.l7Protocol.empty() ? f.protocol : f.l7Protocol);
+        return DitaTheme::makeColorDotIcon(DitaTheme::protocolColorForName(proto, theme_), true, 8);
     }
 
     if (role == Qt::ForegroundRole) {
@@ -281,7 +287,7 @@ void MainWindow::initService() {
     ui->flowTable->verticalHeader()->setDefaultSectionSize(24);
     ui->flowTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
     ui->flowTable->horizontalHeader()->setStretchLastSection(true);
-    ui->flowTable->setColumnWidth(FlowTableModel::ColProto, 56);
+    ui->flowTable->setColumnWidth(FlowTableModel::ColProto, 74);
     ui->flowTable->setColumnWidth(FlowTableModel::ColDir, 44);
     ui->flowTable->setColumnWidth(FlowTableModel::ColSource, 165);
     ui->flowTable->setColumnWidth(FlowTableModel::ColDest, 165);

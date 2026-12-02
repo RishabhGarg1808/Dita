@@ -3,6 +3,7 @@
 
 #include <QChart>
 #include <QColor>
+#include <QIcon>
 #include <QString>
 #include <array>
 
@@ -37,6 +38,8 @@ void applyChartTheme(QChart* chart, ThemeMode mode);
 QString stateColorHex(const QString& state, ThemeMode mode);
 QString directionColorHex(const QString& dir, ThemeMode mode);
 QColor alertColorForKind(const QString& kind, ThemeMode mode);
+QColor protocolColorForName(const QString& proto, ThemeMode mode);
+QIcon makeColorDotIcon(const QColor& color, bool filled = true, int sizePx = 10);
 
 } // namespace DitaTheme
 
