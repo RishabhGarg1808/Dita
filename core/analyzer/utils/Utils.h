@@ -1,23 +1,15 @@
 #ifndef DITA_UTILS_H
 #define DITA_UTILS_H
-#include "map"
-#include "string"
+
+#include <string>
+#include "core/analyzer/FlowTypes.h"
 #include "pcapplusplus/Packet.h"
 
-using namespace std;
+namespace DitaUtils {
+    bool extractIpAddresses(const pcpp::Packet* packet, IpAddressKey& srcIp, IpAddressKey& dstIp);
+    std::string sourceIPExtractor(const pcpp::Packet* packet);
+    std::string destIPExtractor(const pcpp::Packet* packet);
+    std::string formatMac(const uint8_t* mac6);
+}
 
-class Utils {
-public:
-//    template<typename type,typename key,typename value>
-//    void update_map (const &type maptype,const &key mapkey,const &value mapvalue);
-    void SSH_update_map(map<string,string>&,const string&,const string&);
-    void IP_update_map(map<string, int>&,const string&);
-    void TCP_update_map(map<pair<string,string> ,pair<int,int>>&,const pair<string,string>&,const pair<int,int>&);
-    void UDP_update_map(map<string ,pair<int,int>>&,const string& ,const pair<int ,int>& );
-
-    string sourceIPExtractor(pcpp::Packet*);
-    string destIPExtractor(pcpp::Packet* );
-};
-
-
-#endif //DITA_UTILS_H
+#endif // DITA_UTILS_H

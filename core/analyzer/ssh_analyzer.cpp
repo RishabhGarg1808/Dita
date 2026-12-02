@@ -1,37 +1,51 @@
-#include <iostream>
 #include "Analyzer.h"
-#include <pcapplusplus/SSHLayer.h>
-#include <pcapplusplus/TcpLayer.h>
 
+void Analyzer::sshAnalyzeLocked(const pcpp::Packet* packet,
+                                const FlowKey& flowKey,
+                                const IpAddressKey& remoteIp,
+                                bool isClosing,
+                                std::chrono::steady_clock::time_point now,
+                                ParsedL7& l7,
+                                std::vector<AlertEvent>& alerts) {
+    if (packet == nullptr) {
+        return;
+    }
 
-/*  false : indicates the connection is dead(or previously requested)
-    true :  indicates the connection is alive
-    Both are used in the currSSH map to determine whether the connection is alive or not
-*/
-void Analyzer::sshAnalyze(pcpp::Packet* Packet){
+    auto& session = sshSessions_[flowKey];
+    if (!l7.sshBanner.empty()) {
+        session.banner = l7.sshBanner;
+    }
 
-    auto* SSHLayer = Packet->getLayerOfType<pcpp::SSHLayer>();
-    auto ip = utils->sourceIPExtractor(Packet);
-    if(SSHLayer == NULL){
-        // Skip non-SSH layer packets
-    }else{
-        if(Packet->isPacketOfType(pcpp::TCP)){
-            auto *tcpLayer = Packet->getLayerOfType<pcpp::TcpLayer>();
-            if(tcpLayer->getTcpHeader()->rstFlag == 1 || tcpLayer->getTcpHeader()->finFlag == 1){
-                //Update the IP as no longer maintaining an ssh connection
-               utils->SSH_update_map(SSH_ConnectionMap, ip,"Dead");
-               emit_ssh(ip,"Disconnected");
-            }else{
-                //Update the IP is still maintaining a connection
-                if(ip != interface_ipv4 && ip != interface_ipv6) {
-                    utils->SSH_update_map(SSH_ConnectionMap, ip, "Alive");
-                    emit_ssh(ip,"Connected");
-                }
-            }
+    if (isClosing) {
+        if (session.alive) {
+            session.alive = false;
+            alerts.push_back({AlertEvent::Kind::Ssh, remoteIp.toString(), "Disconnected"});
         }
-        // Non-TCP SSH packets are skipped
+        return;
+    }
+
+    const bool isNewOrReopened = !session.alive;
+    session.alive = true;
+
+    if (l7.protocol.empty()) {
+        l7.protocol = "SSH";
+    }
+    if (l7.detail.empty() && !session.banner.empty()) {
+        l7.detail = session.banner;
+    }
+
+    if (isNewOrReopened) {
+        const auto sinceLast = std::chrono::duration_cast<std::chrono::seconds>(
+                                   now - session.lastAlert)
+                                   .count();
+        if (session.lastAlert.time_since_epoch().count() == 0 ||
+            sinceLast >= kAlertCooldownSeconds) {
+            session.lastAlert = now;
+            std::string detail = "Connected";
+            if (!session.banner.empty()) {
+                detail += " (" + session.banner + ")";
+            }
+            alerts.push_back({AlertEvent::Kind::Ssh, remoteIp.toString(), std::move(detail)});
+        }
     }
 }
-
-
-

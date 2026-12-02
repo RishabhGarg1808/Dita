@@ -1,89 +1,85 @@
 #include "Analyzer.h"
-#include <string>
-#include <list>
-#include <algorithm>
-#include <TcpLayer.h>
 
-bool Analyzer::check_list(const std::string& ip_packet){
-    if(TCP_PendingConnectionWatchList.empty()){
-        return false;
-    }else{
-        auto it = find(TCP_PendingConnectionWatchList.begin(),
-                            TCP_PendingConnectionWatchList.end(),
-                            ip_packet);
-        if(it != TCP_PendingConnectionWatchList.end()) {
-            return true;
-        }else{
-            return false;
+#include "pcapplusplus/TcpLayer.h"
 
+namespace {
+
+TcpState advanceTcpState(TcpState current, const pcpp::tcphdr* hdr) {
+    if (hdr == nullptr) {
+        return current;
+    }
+    if (hdr->rstFlag == 1) {
+        return TcpState::Reset;
+    }
+    if (hdr->finFlag == 1) {
+        if (current == TcpState::FinWait) {
+            return TcpState::Closed;
+        }
+        return TcpState::FinWait;
+    }
+    if (hdr->synFlag == 1 && hdr->ackFlag == 0) {
+        return TcpState::SynSent;
+    }
+    if (hdr->synFlag == 1 && hdr->ackFlag == 1) {
+        return TcpState::SynReceived;
+    }
+    if (hdr->ackFlag == 1) {
+        if (current == TcpState::FinWait) {
+            return TcpState::Closed;
+        }
+        if (current == TcpState::None ||
+            current == TcpState::SynSent ||
+            current == TcpState::SynReceived) {
+            return TcpState::Established;
         }
     }
-}
-bool Analyzer::checkifOutgoing(const std::string& IP){
-
-    auto it = TCP_ConnectionMap_outgoing.find(std::make_pair(IP, "Alive"));
-    auto it_another = TCP_ConnectionMap_outgoing.find(std::make_pair(IP,"Dead"));
-
-    if(it != TCP_ConnectionMap_outgoing.end() || it_another != TCP_ConnectionMap_outgoing.end()){
-        return true;
-    }else{
-        return false;
-    }
-
+    return current == TcpState::None ? TcpState::Established : current;
 }
 
-void Analyzer::ssh_close(const std::string& src){
-    auto it = SSH_ConnectionMap.find(src);
-    if(it != SSH_ConnectionMap.end()) {
-        utils->SSH_update_map(SSH_ConnectionMap, src, "Dead");
-        emit_ssh(src,"Disconnected");
+} // namespace
+
+void Analyzer::tcpAnalyze(const pcpp::Packet* packet,
+                          const IpAddressKey& srcIp,
+                          const IpAddressKey& dstIp,
+                          size_t pktLen,
+                          std::chrono::steady_clock::time_point now,
+                          std::vector<AlertEvent>& alerts) {
+    auto* tcpLayer = packet->getLayerOfType<pcpp::TcpLayer>();
+    if (tcpLayer == nullptr) {
+        return;
     }
-}
 
-/* If a packet has SYN flag is set then we observe the packet for the connection
- * if the no ACK flag is set then the connection was dropped/terminated
- * if the RST/FIN flag is set then the connection was dropped/terminated
- * if the ACK flag is set then the connection was established
- * */
+    const uint16_t srcPort = tcpLayer->getSrcPort();
+    const uint16_t dstPort = tcpLayer->getDstPort();
+    const pcpp::tcphdr* hdr = tcpLayer->getTcpHeader();
+    const bool isClosing = (hdr != nullptr) && (hdr->rstFlag == 1 || hdr->finFlag == 1);
 
-void Analyzer::tcp_analyze(pcpp::Packet *Packet) {
-    auto *TcpLayer = Packet->getLayerOfType<pcpp::TcpLayer>();
-    auto Packet_src = utils->sourceIPExtractor(Packet);
-    auto Packet_dest = utils->destIPExtractor(Packet);
-    auto port_pair = std::make_pair(TcpLayer->getSrcPort(),TcpLayer->getDstPort());
+    const FlowKey canonicalKey = makeCanonicalKey(srcIp, srcPort, dstIp, dstPort, 6);
 
-    if (TcpLayer->getTcpHeader()->synFlag == 1 && TcpLayer->getTcpHeader()->ackFlag == 0) {
-        TCP_PendingConnectionWatchList.push_back(Packet_dest);
+    ParsedL7 l7;
+    inspectL7(packet, 6, l7);
+
+    std::lock_guard<std::mutex> lock(flowsMutex_);
+    FlowRecord& rec = upsertFlowLocked(canonicalKey, srcIp, srcPort, dstIp, dstPort, 6, pktLen, now);
+    rec.entry.tcpState = advanceTcpState(rec.entry.tcpState, hdr);
+
+    if (!l7.protocol.empty()) {
+        rec.entry.l7Protocol = l7.protocol;
     }
-    /* check if the packet originated for the Local_machine
-    * if the packet originated from the local_machine classify the connection as outgoing
-    * else classify the connection as incoming
-    */
-    if (TcpLayer->getTcpHeader()->synFlag == 1 || TcpLayer->getTcpHeader()->ackFlag == 1) {
-        if (check_list(Packet_dest)) {
-            TCP_PendingConnectionWatchList.remove(Packet_dest);
-        }
-        if (Packet_src == interface_ipv4 || Packet_src == interface_ipv6) {
-            utils->TCP_update_map(TCP_ConnectionMap_outgoing, std::make_pair(Packet_dest, "Alive") ,port_pair);
-        } else {
-            if(checkifOutgoing(Packet_dest)){
-                utils->TCP_update_map(TCP_ConnectionMap_incoming,std::make_pair(Packet_src,"Alive"), port_pair);
-            }
+    if (!l7.detail.empty()) {
+        if (rec.entry.l7Detail.empty() || l7.protocol == "HTTP" || l7.protocol == "TLS") {
+            rec.entry.l7Detail = l7.detail;
         }
     }
-    /* Performing the same for the TCP_CONNECTION_CLOSED */
-    if (TcpLayer->getTcpHeader()->rstFlag == 1 || TcpLayer->getTcpHeader()->finFlag == 1) {
-        ssh_close(Packet_src);
-        ssh_close(Packet_dest);
-            if (check_list(Packet_src)) {
-                TCP_PendingConnectionWatchList.remove(Packet_src);
-            }
-            if (Packet_src == interface_ipv4 || Packet_src == interface_ipv6) {
-                utils->TCP_update_map(TCP_ConnectionMap_outgoing, std::make_pair(Packet_dest, "Dead") , port_pair);
-            } else {
-                if(checkifOutgoing(Packet_src))
-                    utils->TCP_update_map(TCP_ConnectionMap_incoming, std::make_pair(Packet_src, "Dead"), port_pair);
-            }
-    }
 
+    if (packet->isPacketOfType(pcpp::SSH) || sshSessions_.find(canonicalKey) != sshSessions_.end()) {
+        const IpAddressKey& remoteIp = (rec.entry.direction == FlowDirection::Outgoing) ? dstIp : srcIp;
+        sshAnalyzeLocked(packet, canonicalKey, remoteIp, isClosing, now, l7, alerts);
+        if (!l7.protocol.empty()) {
+            rec.entry.l7Protocol = l7.protocol;
+        }
+        if (!l7.detail.empty()) {
+            rec.entry.l7Detail = l7.detail;
+        }
+    }
 }

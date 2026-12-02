@@ -83,6 +83,7 @@ bool getLocal(const char *device, bool tracemode) {
       }
     }
   }
+  freeifaddrs(ifaddr);
   return true;
 }
 

@@ -1,101 +1,222 @@
-#include <iostream>
-#include <QMessageBox>
 #include "DevHandler.h"
 
-DevHandler::DevHandler(Graph *graph) {
-    this->graph = graph;
-    this->dev = nullptr;
-    int ret = pcap_findalldevs(&alldevsp,errbuf);
-    if(ret>0){
-        QMessageBox messagebox(nullptr);
-        messagebox.setWindowTitle("Error!");
-        messagebox.setInformativeText("Error Finding Device");
-        messagebox.exec();
-        exit(1);
-    }else{
-        for(temp = alldevsp;temp;temp=temp->next){
-            dev_list.push_back(temp->name);
-            cntr++;
-        }
-        // M1: Free the device list allocated by pcap_findalldevs
-        pcap_freealldevs(alldevsp);
-        alldevsp = nullptr;
+#include <iostream>
+
+DevHandler::DevHandler(Graph* graph) : graph_(graph) {
+    pcap_if_t* alldevsp = nullptr;
+    char errbuf[PCAP_ERRBUF_SIZE] = {};
+    const int ret = pcap_findalldevs(&alldevsp, errbuf);
+    if (ret != 0) {
+        lastError_ = errbuf[0] != '\0' ? std::string(errbuf) : "pcap_findalldevs failed";
+        std::cerr << "DevHandler: " << lastError_ << std::endl;
+        return;
     }
+
+    for (pcap_if_t* temp = alldevsp; temp != nullptr; temp = temp->next) {
+        if (temp->name != nullptr) {
+            dev_list_.emplace_back(temp->name);
+        }
+    }
+    pcap_freealldevs(alldevsp);
 }
 
 DevHandler::~DevHandler() {
-    // M1: Free device list if not already freed
-    if (alldevsp != nullptr) {
-        pcap_freealldevs(alldevsp);
-        alldevsp = nullptr;
+    stop_capture();
+}
+
+void DevHandler::onPacketArrivesCallback(pcpp::RawPacket* packet,
+                                         pcpp::PcapLiveDevice* dev,
+                                         void* cookie) {
+    auto* graph = static_cast<Graph*>(cookie);
+    if (graph != nullptr) {
+        graph->onPacketArrives(packet, dev, cookie);
     }
 }
 
-void DevHandler::stop_capture() {
-    if (dev && dev->isOpened()) {
-        dev->stopCapture();
-        std::cout << "Capture stopped" <<std::endl;
+bool DevHandler::selectDeviceByIndex(int zeroBasedIndex) {
+    if (dev_list_.empty()) {
+        lastError_ = "No network interfaces available";
+        return false;
     }
+    if (zeroBasedIndex < 0 || static_cast<size_t>(zeroBasedIndex) >= dev_list_.size()) {
+        lastError_ = "Selected interface index out of range";
+        return false;
+    }
+    dev_name_ = dev_list_[static_cast<size_t>(zeroBasedIndex)];
+    dev_ = pcpp::PcapLiveDeviceList::getInstance().getDeviceByName(dev_name_);
+    if (dev_ == nullptr) {
+        lastError_ = "Interface not found in PcapPlusPlus device list: " + dev_name_;
+        return false;
+    }
+    lastError_.clear();
+    return true;
 }
 
-void DevHandler::start_capture() {
-    if (dev == NULL) {
-        dev = pcpp::PcapLiveDeviceList::getInstance().getPcapLiveDeviceByName(dev_name);
+bool DevHandler::selectDeviceByName(const std::string& name) {
+    for (size_t i = 0; i < dev_list_.size(); ++i) {
+        if (dev_list_[i] == name) {
+            return selectDeviceByIndex(static_cast<int>(i));
+        }
     }
-    if (dev == NULL)
-    {
-        QMessageBox messagebox(nullptr);
-        messagebox.setWindowTitle("Error!");
-        messagebox.setInformativeText("Can not find interface");
-        messagebox.exec();
-        return;
+    lastError_ = "Unknown network interface: " + name;
+    return false;
+}
 
+bool DevHandler::select_dev(int oneBasedIndex) {
+    return selectDeviceByIndex(oneBasedIndex - 1);
+}
+
+bool DevHandler::start_capture(std::string* errorOut) {
+    if (capturing_) {
+        return true;
     }
-    if (!dev->open()) {
-        // Promiscuous mode (the default) needs CAP_NET_ADMIN/root. If the
-        // process only has CAP_NET_RAW (e.g. 'pcap' group membership), retry
-        // in non-promiscuous mode.
-        pcpp::PcapLiveDevice::DeviceConfiguration cfg(pcpp::PcapLiveDevice::Normal);
-        if (!dev->open(cfg)) {
-            QMessageBox messagebox(nullptr);
-            messagebox.setWindowTitle("Error!");
-            messagebox.setInformativeText("Can not open device "
-                "(insufficient privileges for packet capture?)");
-            messagebox.exec();
+    if (dev_ == nullptr && !dev_name_.empty()) {
+        dev_ = pcpp::PcapLiveDeviceList::getInstance().getDeviceByName(dev_name_);
+    }
+    if (dev_ == nullptr) {
+        lastError_ = "Cannot find network interface";
+        if (errorOut != nullptr) {
+            *errorOut = lastError_;
+        }
+        return false;
+    }
+
+    fellBackToNonPromiscuous_ = false;
+    if (!dev_->isOpened()) {
+        bool opened = false;
+        if (promiscuous_) {
+            pcpp::PcapLiveDevice::DeviceConfiguration promiscCfg(
+                pcpp::PcapLiveDevice::Promiscuous,
+                kDefaultBufferTimeoutMs,
+                kDefaultBufferSizeBytes,
+                pcpp::PcapLiveDevice::PCPP_INOUT,
+                kDefaultSnaplen);
+            opened = dev_->open(promiscCfg);
+        }
+
+        if (!opened) {
+            // Fall back to non-promiscuous mode when CAP_NET_ADMIN is unavailable or disabled.
+            pcpp::PcapLiveDevice::DeviceConfiguration normalCfg(
+                pcpp::PcapLiveDevice::Normal,
+                kDefaultBufferTimeoutMs,
+                kDefaultBufferSizeBytes,
+                pcpp::PcapLiveDevice::PCPP_INOUT,
+                kDefaultSnaplen);
+            opened = dev_->open(normalCfg);
+            if (opened && promiscuous_) {
+                fellBackToNonPromiscuous_ = true;
+            }
+        }
+
+        if (!opened) {
+            lastError_ = "Cannot open " + dev_name_ +
+                         " (missing cap_net_raw / pcap capture permission)";
+            if (errorOut != nullptr) {
+                *errorOut = lastError_;
+            }
+            return false;
         }
     }
 
-    //bind the onPacketArrives function to a static block and pass it to the startCapture
-    function<void(pcpp::RawPacket*, pcpp::PcapLiveDevice*, void*)> binded = bind(&Graph::onPacketArrives,graph,placeholders::_1,placeholders::_2,placeholders::_3);
-    dev->startCapture(binded,&graph);
-}
-
-void DevHandler::select_dev(int dev_sel){
-    if(dev_list.empty()) {
-        std::cerr << "Device list is empty." << std::endl;
-        exit(1);
+    if (!bpfFilter_.empty()) {
+        if (!dev_->setFilter(bpfFilter_)) {
+            lastError_ = "Invalid BPF filter: " + bpfFilter_;
+            if (errorOut != nullptr) {
+                *errorOut = lastError_;
+            }
+            dev_->close();
+            return false;
+        }
+    } else {
+        dev_->clearFilter();
     }
-    if(dev_sel >= 1 && dev_sel<= cntr){
-        dev_name = dev_list[dev_sel - 1];
-        // Resolve the PcapPlusPlus device now so the caller can query it
-        // (e.g. interface addresses) before the capture is started.
-        dev = pcpp::PcapLiveDeviceList::getInstance().getPcapLiveDeviceByName(dev_name);
-        std::cout << dev_name << " Selected" <<std::endl;
-    }else{
-        std::cerr << "Value null or range greater :  " << dev_sel << std::endl;
+
+    if (!dev_->startCapture(&DevHandler::onPacketArrivesCallback, graph_)) {
+        lastError_ = "Failed to start capture on " + dev_name_;
+        if (errorOut != nullptr) {
+            *errorOut = lastError_;
+        }
+        dev_->close();
+        return false;
     }
+
+    capturing_ = true;
+    lastError_.clear();
+    return true;
 }
 
-std::vector<std::string> DevHandler::get_dev_list() {
-    return dev_list;
+void DevHandler::stop_capture() {
+    if (dev_ != nullptr && dev_->isOpened()) {
+        if (capturing_) {
+            dev_->stopCapture();
+        }
+        dev_->close();
+    }
+    capturing_ = false;
 }
 
-pcpp::PcapLiveDevice *DevHandler::getDev() const {
-    return dev;
+bool DevHandler::isCapturing() const {
+    return capturing_;
 }
 
-DevHandler::DevHandler() {
-    //Do nothing
-    dev = nullptr;
+bool DevHandler::validateBpfSyntax(const std::string& filter, std::string& errorOut) {
+    if (filter.empty()) {
+        errorOut.clear();
+        return true;
+    }
+    pcap_t* dead = pcap_open_dead(DLT_EN10MB, kDefaultSnaplen);
+    if (dead == nullptr) {
+        errorOut = "Failed to initialize BPF compiler";
+        return false;
+    }
+    struct bpf_program prog{};
+    const int rc = pcap_compile(dead, &prog, filter.c_str(), 1, PCAP_NETMASK_UNKNOWN);
+    if (rc != 0) {
+        const char* msg = pcap_geterr(dead);
+        errorOut = (msg != nullptr && msg[0] != '\0')
+                       ? std::string("BPF syntax error: ") + msg
+                       : "Invalid BPF filter expression";
+        pcap_close(dead);
+        return false;
+    }
+    pcap_freecode(&prog);
+    pcap_close(dead);
+    errorOut.clear();
+    return true;
 }
 
+bool DevHandler::setBpfFilter(const std::string& filter, std::string& errorOut) {
+    if (!validateBpfSyntax(filter, errorOut)) {
+        return false;
+    }
+    if (dev_ != nullptr && dev_->isOpened()) {
+        if (filter.empty()) {
+            if (!dev_->clearFilter()) {
+                errorOut = "Failed to clear BPF filter";
+                return false;
+            }
+        } else if (!dev_->setFilter(filter)) {
+            errorOut = "Failed to apply BPF filter on " + dev_name_;
+            return false;
+        }
+    }
+    bpfFilter_ = filter;
+    errorOut.clear();
+    return true;
+}
+
+CaptureStatsSnapshot DevHandler::getCaptureStats() const {
+    CaptureStatsSnapshot snap;
+    if (dev_ != nullptr && dev_->isOpened()) {
+        pcpp::PcapStats stats;
+        dev_->getStatistics(stats);
+        snap.packetsRecv = stats.packetsRecv;
+        snap.packetsDrop = stats.packetsDrop;
+        snap.packetsDropByInterface = stats.packetsDropByInterface;
+    }
+    return snap;
+}
+
+std::vector<std::string> DevHandler::get_dev_list() const {
+    return dev_list_;
+}
