@@ -1,0 +1,122 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PCAPPP_VERSION: "26.07"
+  PCAPPP_ARCHIVE: "pcapplusplus-26.07-ubuntu-24.04-gcc-13.3.0-x86_64.tar.gz"
+
+jobs:
+  build-and-test:
+    name: Build, CTest & Benchmark (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ libpcap-dev libncurses-dev \
+            qt6-base-dev qt6-charts-dev libgl1-mesa-dev
+
+      - name: Restore PcapPlusPlus
+        id: cache-pcpp
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pcapplusplus
+          key: pcpp-${{ runner.os }}-${{ env.PCAPPP_VERSION }}-ubuntu-24.04
+
+      - name: Download PcapPlusPlus
+        if: steps.cache-pcpp.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ${{ runner.temp }}/pcapplusplus
+          curl -fsSL -L \
+            "https://github.com/seladb/PcapPlusPlus/releases/download/v${{ env.PCAPPP_VERSION }}/${{ env.PCAPPP_ARCHIVE }}" \
+            -o /tmp/pcpp.tar.gz
+          tar -xzf /tmp/pcpp.tar.gz -C ${{ runner.temp }}/pcapplusplus --strip-components=1
+          rm -f /tmp/pcpp.tar.gz
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="${{ runner.temp }}/pcapplusplus"
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Run unit & UI tests
+        run: ctest --test-dir build --output-on-failure -V
+
+      - name: Run offline throughput benchmark
+        run: ./build/dita_bench
+
+      - name: Smoke-check CLI flags
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          ./build/Dita --version
+          ./build/Dita --help >/dev/null
+          set +e
+          ./build/Dita --check-caps
+          rc=$?
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then exit 1; fi
+          ./build/Dita --theme invalid
+          if [ $? -ne 2 ]; then exit 1; fi
+
+  asan-ubsan:
+    name: ASan + UBSan (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ libpcap-dev libncurses-dev \
+            qt6-base-dev qt6-charts-dev libgl1-mesa-dev
+
+      - name: Restore PcapPlusPlus
+        id: cache-pcpp
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pcapplusplus
+          key: pcpp-${{ runner.os }}-${{ env.PCAPPP_VERSION }}-ubuntu-24.04
+
+      - name: Download PcapPlusPlus
+        if: steps.cache-pcpp.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ${{ runner.temp }}/pcapplusplus
+          curl -fsSL -L \
+            "https://github.com/seladb/PcapPlusPlus/releases/download/v${{ env.PCAPPP_VERSION }}/${{ env.PCAPPP_ARCHIVE }}" \
+            -o /tmp/pcpp.tar.gz
+          tar -xzf /tmp/pcpp.tar.gz -C ${{ runner.temp }}/pcapplusplus --strip-components=1
+          rm -f /tmp/pcpp.tar.gz
+
+      - name: Configure (ASan + UBSan)
+        run: |
+          cmake -S . -B build-asan -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_PREFIX_PATH="${{ runner.temp }}/pcapplusplus"
+
+      - name: Build test targets
+        run: cmake --build build-asan --target dita_tests dita_ui_tests --parallel
+
+      - name: Run sanitized tests
+        env:
+          QT_QPA_PLATFORMTHEME: ""
+        run: ctest --test-dir build-asan --output-on-failure -V

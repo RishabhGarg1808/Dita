@@ -1,0 +1,74 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  PCAPPP_VERSION: "26.07"
+  PCAPPP_ARCHIVE: "pcapplusplus-26.07-ubuntu-24.04-gcc-13.3.0-x86_64.tar.gz"
+
+jobs:
+  package-linux:
+    name: Build & Package Linux (x86_64)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ dpkg-dev file libpcap-dev libncurses-dev \
+            qt6-base-dev qt6-charts-dev libgl1-mesa-dev
+
+      - name: Restore PcapPlusPlus
+        id: cache-pcpp
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pcapplusplus
+          key: pcpp-${{ runner.os }}-${{ env.PCAPPP_VERSION }}-ubuntu-24.04
+
+      - name: Download PcapPlusPlus
+        if: steps.cache-pcpp.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ${{ runner.temp }}/pcapplusplus
+          curl -fsSL -L \
+            "https://github.com/seladb/PcapPlusPlus/releases/download/v${{ env.PCAPPP_VERSION }}/${{ env.PCAPPP_ARCHIVE }}" \
+            -o /tmp/pcpp.tar.gz
+          tar -xzf /tmp/pcpp.tar.gz -C ${{ runner.temp }}/pcapplusplus --strip-components=1
+          rm -f /tmp/pcpp.tar.gz
+
+      - name: Configure & Build
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr \
+            -DCMAKE_PREFIX_PATH="${{ runner.temp }}/pcapplusplus"
+          cmake --build build --parallel
+
+      - name: Verify tests before packaging
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Package DEB and TGZ artifacts
+        run: |
+          mkdir -p dist
+          cpack --config build/CPackConfig.cmake -B dist
+          (cd dist && sha256sum *.deb *.tar.gz > SHA256SUMS.txt)
+          ls -lh dist
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*.deb
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt

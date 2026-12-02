@@ -15,7 +15,11 @@
 int main(int argc, char* argv[]) {
     QApplication a(argc, argv);
     QApplication::setApplicationName(QStringLiteral("Dita"));
-    QApplication::setApplicationVersion(QStringLiteral("1.0.0"));
+#ifdef DITA_VERSION
+    QApplication::setApplicationVersion(QStringLiteral(DITA_VERSION));
+#else
+    QApplication::setApplicationVersion(QStringLiteral("2.0.0"));
+#endif
     QApplication::setOrganizationName(QStringLiteral("Dita"));
     QGuiApplication::setDesktopFileName(QStringLiteral("dita"));
 

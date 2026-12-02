@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Dita
+GenericName=Network Monitor
+Comment=Lightweight Linux packet analyzer and network utilization monitor
+Exec=Dita
+Terminal=false
+Categories=System;Network;Monitor;
+Keywords=network;pcap;packet;traffic;monitor;

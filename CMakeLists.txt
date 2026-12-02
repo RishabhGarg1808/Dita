@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Dita LANGUAGES CXX)
+project(Dita VERSION 2.0.0 LANGUAGES CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
@@ -83,6 +83,7 @@ set(NETHOGS_SOURCES
 )
 
 add_executable(Dita main.cpp ${DITA_UI_SOURCES} ${NETHOGS_SOURCES})
+target_compile_definitions(Dita PRIVATE DITA_VERSION="${PROJECT_VERSION}")
 target_link_libraries(Dita PRIVATE
     dita_core
     Qt6::Gui
@@ -91,6 +92,25 @@ target_link_libraries(Dita PRIVATE
     Qt6::Charts
     ncurses
 )
+
+include(GNUInstallDirs)
+install(TARGETS Dita RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES packaging/dita.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES README.md LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/dita)
+
+set(CPACK_PACKAGE_NAME "dita")
+set(CPACK_PACKAGE_VENDOR "Rishabh Garg")
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Lightweight Linux network monitor and packet analyzer")
+set(CPACK_PACKAGE_CONTACT "Rishabh Garg <rishabhraja8262004@gmail.com>")
+set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Rishabh Garg <rishabhraja8262004@gmail.com>")
+set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
+set(CPACK_GENERATOR "TGZ;DEB")
+set(CPACK_SYSTEM_NAME "linux-${CMAKE_SYSTEM_PROCESSOR}")
+set(CPACK_DEBIAN_PACKAGE_SECTION "net")
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+include(CPack)
 
 include(CTest)
 if(BUILD_TESTING)
